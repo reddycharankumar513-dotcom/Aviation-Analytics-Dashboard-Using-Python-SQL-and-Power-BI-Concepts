@@ -1,106 +1,945 @@
+"""
+app.py
+======
+Aviation Operations Analytics Dashboard
+An enterprise-grade analytics dashboard demonstrating data cleaning,
+statistical KPI evaluation, SQL analysis, and interactive business intelligence.
+"""
+
 import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
+import plotly.graph_objects as go
 from pathlib import Path
 import sqlite3
+import io
+import time
+from typing import Tuple, Dict, Any, Optional
 
-st.set_page_config(page_title="Aviation Analytics Dashboard", layout="wide")
-st.title("Aviation Operations Analytics")
-st.caption("Portfolio dashboard using historical or demonstration flight records. Not a live operational system.")
-DATA_PATH = Path("data/flights.csv")
+from data_processing import (
+    clean_flight_data,
+    validate_schema,
+    get_data_quality_report,
+    SCHEMA_DOCUMENTATION,
+    load_and_clean_file
+)
+from analytics import (
+    calculate_overall_kpis,
+    calculate_airline_performance,
+    calculate_route_performance,
+    calculate_airport_bottlenecks,
+    calculate_temporal_trends,
+    calculate_hourly_patterns,
+    calculate_delay_attribution,
+    init_sqlite_database,
+    run_sql_query
+)
+from synthetic_data import generate_synthetic_flights
 
-def demo_data(n=2500, seed=11):
-    rng = np.random.default_rng(seed)
-    airlines = ["Airline A", "Airline B", "Airline C", "Airline D"]
-    airports = ["Airport BLR", "Airport DEL", "Airport HYD", "Airport BOM", "Airport MAA"]
-    dates = pd.date_range("2025-01-01", periods=365, freq="D")
-    dep_delay = np.maximum(-15, rng.normal(12, 28, n)).round(0)
-    arr_delay = (dep_delay + rng.normal(3, 12, n)).round(0)
-    cancelled = rng.choice([0, 1], n, p=[0.97, 0.03])
-    df = pd.DataFrame({
-        "flight_date": rng.choice(dates, n),
-        "airline": rng.choice(airlines, n),
-        "origin": rng.choice(airports, n),
-        "destination": rng.choice(airports, n),
-        "departure_delay_min": dep_delay,
-        "arrival_delay_min": arr_delay,
-        "cancelled": cancelled
-    })
-    df.loc[df["cancelled"] == 1, ["departure_delay_min", "arrival_delay_min"]] = np.nan
-    return df
+# -----------------------------------------------------------------------------
+# Streamlit Page Configuration & Styling
+# -----------------------------------------------------------------------------
+st.set_page_config(
+    page_title="Aviation Operations Analytics",
+    page_icon="✈️",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-@st.cache_data
-def load_data():
-    if DATA_PATH.exists():
-        d = pd.read_csv(DATA_PATH)
-        if {"flight_date","airline","origin","destination","departure_delay_min","arrival_delay_min","cancelled"}.issubset(d.columns):
-            return d, "CSV file"
-    return demo_data(), "generated demonstration data"
+# Custom CSS for executive theme
+st.markdown("""
+<style>
+    /* Metric Card Styling */
+    div[data-testid="stMetric"] {
+        background-color: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        padding: 14px 18px;
+        border-radius: 10px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+    div[data-testid="stMetric"] label {
+        font-weight: 600;
+        color: #475569;
+        font-size: 0.88rem;
+    }
+    div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+        color: #0F172A;
+        font-weight: 700;
+        font-size: 1.7rem;
+    }
+    /* Banner Styling */
+    .synthetic-banner {
+        background-color: #FFFBEB;
+        border-left: 6px solid #F59E0B;
+        padding: 12px 18px;
+        border-radius: 6px;
+        margin-bottom: 20px;
+        color: #92400E;
+    }
+    .actual-banner {
+        background-color: #F0FDF4;
+        border-left: 6px solid #10B981;
+        padding: 12px 18px;
+        border-radius: 6px;
+        margin-bottom: 20px;
+        color: #065F46;
+    }
+    .kpi-formula-box {
+        background-color: #F1F5F9;
+        border: 1px solid #CBD5E1;
+        border-radius: 8px;
+        padding: 14px;
+        font-size: 0.9rem;
+        margin-top: 10px;
+        margin-bottom: 20px;
+    }
+</style>
+""", unsafe_allow_html=True)
 
-df, source = load_data()
-st.info(f"Data source: {source}. Upload/replace data/flights.csv to use your own data.")
-df["flight_date"] = pd.to_datetime(df["flight_date"], errors="coerce")
-for col in ["departure_delay_min", "arrival_delay_min", "cancelled"]:
-    df[col] = pd.to_numeric(df[col], errors="coerce")
-df = df.dropna(subset=["flight_date", "airline", "origin", "destination"])
-df["cancelled"] = df["cancelled"].fillna(0).astype(int)
-df["month"] = df["flight_date"].dt.to_period("M").astype(str)
-df["on_time"] = (df["arrival_delay_min"].fillna(0) <= 15) & (df["cancelled"] == 0)
 
-airline_options = sorted(df["airline"].dropna().unique().tolist())
-selected = st.multiselect("Filter airlines", airline_options, default=airline_options)
-filtered = df[df["airline"].isin(selected)].copy()
-if filtered.empty:
-    st.warning("Select at least one airline to view results.")
+# -----------------------------------------------------------------------------
+# Data Ingestion & Caching
+# -----------------------------------------------------------------------------
+ARCHIVE_CSV_PATH = Path("archive/flights_sample_3m.csv")
+DATA_DIR = Path("data")
+
+
+@st.cache_data(show_spinner="Loading and cleaning flight dataset...", ttl=3600)
+def load_archive_dataset(sample_size: int) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Loads a high-performance sample from the real 3M BTS archive CSV."""
+    if not ARCHIVE_CSV_PATH.exists():
+        raise FileNotFoundError(f"Archive file not found at {ARCHIVE_CSV_PATH}")
+    return load_and_clean_file(ARCHIVE_CSV_PATH, nrows=sample_size, is_synthetic=False)
+
+
+@st.cache_data(show_spinner="Generating realistic synthetic demonstration data...", ttl=3600)
+def load_synthetic_dataset(n_records: int, seed: int, cancel_rate: float) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Generates synthetic flight operations dataset."""
+    df_raw = generate_synthetic_flights(
+        n_records=n_records,
+        start_date="2024-01-01",
+        end_date="2024-12-31",
+        cancellation_rate=cancel_rate,
+        random_seed=seed
+    )
+    return clean_flight_data(df_raw, is_synthetic_override=True)
+
+
+# -----------------------------------------------------------------------------
+# Sidebar: Data Source Selection & Filtering
+# -----------------------------------------------------------------------------
+st.sidebar.title("✈️ Aviation Operations")
+st.sidebar.markdown("Operational intelligence, delay attribution, and SQL analysis.")
+
+st.sidebar.header("1. Data Ingestion")
+data_source_mode = st.sidebar.radio(
+    "Select Flight Data Source:",
+    [
+        "📦 Real BTS Dataset (3M Sample)",
+        "🧪 Synthetic Demonstration Data",
+        "📤 Upload Custom CSV"
+    ],
+    index=0 if ARCHIVE_CSV_PATH.exists() else 1
+)
+
+df_cleaned: Optional[pd.DataFrame] = None
+data_audit: Dict[str, Any] = {}
+source_label = ""
+is_synthetic_mode = False
+
+if data_source_mode == "📦 Real BTS Dataset (3M Sample)":
+    if not ARCHIVE_CSV_PATH.exists():
+        st.sidebar.error("Real dataset file `archive/flights_sample_3m.csv` was not found. Defaulting to Synthetic Data.")
+        sample_size = 25000
+        df_cleaned, data_audit = load_synthetic_dataset(sample_size, 42, 0.028)
+        source_label = "Synthetic Demonstration Data"
+        is_synthetic_mode = True
+    else:
+        sample_size = st.sidebar.select_slider(
+            "Sample Size (Records to Load):",
+            options=[25000, 50000, 100000, 250000],
+            value=50000,
+            help="Higher record counts provide broader coverage; lower counts ensure sub-second chart interactivity."
+        )
+        try:
+            df_cleaned, data_audit = load_archive_dataset(sample_size)
+            source_label = f"Real BTS Dataset ({sample_size:,} records sample)"
+            is_synthetic_mode = False
+        except Exception as e:
+            st.sidebar.error(f"Error loading archive data: {e}")
+            st.stop()
+
+elif data_source_mode == "🧪 Synthetic Demonstration Data":
+    st.sidebar.markdown("**Synthetic Model Parameters**")
+    synth_records = st.sidebar.slider("Number of Flights:", min_value=5000, max_value=50000, value=20000, step=5000)
+    synth_cancel_pct = st.sidebar.slider("Baseline Cancellation Rate (%):", min_value=0.5, max_value=8.0, value=2.8, step=0.1) / 100.0
+    synth_seed = st.sidebar.number_input("Random Seed:", value=42, step=1)
+    
+    df_cleaned, data_audit = load_synthetic_dataset(synth_records, int(synth_seed), synth_cancel_pct)
+    source_label = f"Synthetic Demonstration Data ({synth_records:,} records)"
+    is_synthetic_mode = True
+
+else:  # Upload Custom CSV
+    uploaded_file = st.sidebar.file_uploader("Upload Flight CSV", type=["csv"])
+    if uploaded_file is not None:
+        try:
+            df_cleaned, data_audit = load_and_clean_file(uploaded_file, is_synthetic=False)
+            source_label = f"Uploaded Dataset: {uploaded_file.name} ({len(df_cleaned):,} records)"
+            is_synthetic_mode = bool(df_cleaned["is_synthetic"].any()) if "is_synthetic" in df_cleaned.columns else False
+        except Exception as e:
+            st.sidebar.error(f"Failed to process CSV: {e}")
+            st.stop()
+    else:
+        st.info("👆 Please upload a CSV file in the sidebar, or select 'Real BTS Dataset' or 'Synthetic Demonstration Data'.")
+        # Fallback to small demo data
+        df_cleaned, data_audit = load_synthetic_dataset(10000, 42, 0.028)
+        source_label = "Synthetic Demonstration Data (Fallback)"
+        is_synthetic_mode = True
+
+if df_cleaned is None or df_cleaned.empty:
+    st.error("No flight records available to display.")
     st.stop()
 
-total = len(filtered)
-cancel_rate = filtered["cancelled"].mean() * 100
-avg_dep = filtered["departure_delay_min"].mean()
-avg_arr = filtered["arrival_delay_min"].mean()
-ontime_rate = filtered["on_time"].mean() * 100
-a,b,c,d = st.columns(4)
-a.metric("Flights", f"{total:,}")
-b.metric("Cancellation rate", f"{cancel_rate:.1f}%")
-c.metric("Avg departure delay", "N/A" if pd.isna(avg_dep) else f"{avg_dep:.1f} min")
-d.metric("On-time arrival rate", f"{ontime_rate:.1f}%")
 
-left, right = st.columns(2)
-with left:
-    monthly = filtered.groupby("month", as_index=False).agg(
-        flights=("month","size"),
-        avg_arrival_delay=("arrival_delay_min","mean")
+# -----------------------------------------------------------------------------
+# Sidebar: Interactive Analytical Filters
+# -----------------------------------------------------------------------------
+st.sidebar.header("2. Analytical Filters")
+
+# Date Filter
+min_date = df_cleaned["flight_date"].min().date()
+max_date = df_cleaned["flight_date"].max().date()
+
+if min_date < max_date:
+    selected_date_range = st.sidebar.date_input(
+        "Date Range:",
+        value=(min_date, max_date),
+        min_value=min_date,
+        max_value=max_date
     )
-    st.plotly_chart(px.line(monthly, x="month", y="flights", markers=True, title="Monthly flight volume"), use_container_width=True)
-with right:
-    airline_perf = filtered.groupby("airline", as_index=False).agg(
-        avg_delay=("arrival_delay_min","mean"),
-        cancellation_rate=("cancelled","mean")
+    if isinstance(selected_date_range, (tuple, list)) and len(selected_date_range) == 2:
+        start_filter, end_filter = selected_date_range
+    else:
+        start_filter, end_filter = min_date, max_date
+else:
+    start_filter, end_filter = min_date, max_date
+    st.sidebar.info(f"Dataset date: {min_date}")
+
+# Airline Filter
+all_airlines = sorted(df_cleaned["airline"].dropna().unique().tolist())
+select_all_airlines = st.sidebar.checkbox("Select All Airlines", value=True)
+if select_all_airlines:
+    selected_airlines = all_airlines
+else:
+    selected_airlines = st.sidebar.multiselect(
+        "Filter Airlines:",
+        options=all_airlines,
+        default=all_airlines[:min(5, len(all_airlines))]
     )
-    airline_perf["cancellation_rate"] *= 100
-    st.plotly_chart(px.bar(airline_perf, x="airline", y="avg_delay", title="Average arrival delay by airline"), use_container_width=True)
 
-st.plotly_chart(px.bar(filtered.groupby("origin", as_index=False).agg(
-    avg_departure_delay=("departure_delay_min","mean")
-), x="origin", y="avg_departure_delay", title="Average departure delay by origin airport"), use_container_width=True)
+# Airport Filters
+all_origins = sorted(df_cleaned["origin"].dropna().unique().tolist())
+selected_origins = st.sidebar.multiselect(
+    "Origin Airport(s) (Optional):",
+    options=all_origins,
+    default=[],
+    help="Leave empty to include all origin airports"
+)
 
-st.subheader("Data quality")
-q1, q2, q3 = st.columns(3)
-q1.metric("Missing arrival delays", int(filtered["arrival_delay_min"].isna().sum()))
-q2.metric("Duplicate rows", int(filtered.duplicated().sum()))
-q3.metric("Rows after filters", len(filtered))
+all_destinations = sorted(df_cleaned["destination"].dropna().unique().tolist())
+selected_destinations = st.sidebar.multiselect(
+    "Destination Airport(s) (Optional):",
+    options=all_destinations,
+    default=[],
+    help="Leave empty to include all destination airports"
+)
 
-st.subheader("Sample records")
-st.dataframe(filtered.head(100), use_container_width=True)
+# Operational Status Filter
+status_filter = st.sidebar.selectbox(
+    "Flight Status Filter:",
+    options=[
+        "All Flights",
+        "Completed Only (Non-Cancelled)",
+        "On-Time Only (Arrival Delay <= 15m)",
+        "Delayed Only (Arrival Delay > 15m)",
+        "Severe Delay Only (> 60m)",
+        "Cancelled Flights Only"
+    ],
+    index=0
+)
 
-st.subheader("Export filtered data")
-st.download_button("Download filtered CSV", filtered.drop(columns=["month","on_time"], errors="ignore").to_csv(index=False).encode("utf-8"),
-                   file_name="filtered_flights.csv", mime="text/csv")
+# Apply Filters
+filtered_df = df_cleaned.copy()
 
-st.subheader("Optional: create a SQLite database")
-if st.button("Create / refresh data/aviation.db"):
-    DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect("data/aviation.db") as con:
-        filtered.to_sql("flights", con, if_exists="replace", index=False)
-    st.success("Created data/aviation.db with table `flights`.")
+# Date filter
+filtered_df = filtered_df[
+    (filtered_df["flight_date"].dt.date >= start_filter) &
+    (filtered_df["flight_date"].dt.date <= end_filter)
+]
+
+# Airline filter
+if selected_airlines:
+    filtered_df = filtered_df[filtered_df["airline"].isin(selected_airlines)]
+else:
+    st.warning("Please select at least one airline from the sidebar.")
+    st.stop()
+
+# Origin filter
+if selected_origins:
+    filtered_df = filtered_df[filtered_df["origin"].isin(selected_origins)]
+
+# Destination filter
+if selected_destinations:
+    filtered_df = filtered_df[filtered_df["destination"].isin(selected_destinations)]
+
+# Status filter
+if status_filter == "Completed Only (Non-Cancelled)":
+    filtered_df = filtered_df[filtered_df["cancelled"] == 0]
+elif status_filter == "On-Time Only (Arrival Delay <= 15m)":
+    filtered_df = filtered_df[(filtered_df["cancelled"] == 0) & (filtered_df["arrival_delay_min"] <= 15.0)]
+elif status_filter == "Delayed Only (Arrival Delay > 15m)":
+    filtered_df = filtered_df[(filtered_df["cancelled"] == 0) & (filtered_df["arrival_delay_min"] > 15.0)]
+elif status_filter == "Severe Delay Only (> 60m)":
+    filtered_df = filtered_df[(filtered_df["cancelled"] == 0) & (filtered_df["arrival_delay_min"] > 60.0)]
+elif status_filter == "Cancelled Flights Only":
+    filtered_df = filtered_df[filtered_df["cancelled"] == 1]
+
+if filtered_df.empty:
+    st.warning("⚠️ No flights match the selected filter criteria. Please broaden your filter selections.")
+    st.stop()
+
+
+# -----------------------------------------------------------------------------
+# Main Header & Provenance Banner
+# -----------------------------------------------------------------------------
+st.title("Aviation Operations Analytics Dashboard")
+
+if is_synthetic_mode:
+    st.markdown("""
+    <div class="synthetic-banner">
+        <strong>⚠️ SYNTHETIC DEMONSTRATION MODE ACTIVE</strong><br/>
+        All metrics and charts below are computed on synthetically generated demonstration flight records.
+        These numbers are designed to test analytics logic and dashboard interactions and do <strong>not</strong>
+        represent real-world airline operations or actual carrier performance.
+    </div>
+    """, unsafe_allow_html=True)
+else:
+    st.markdown(f"""
+    <div class="actual-banner">
+        <strong>✅ ACTUAL AVIATION DATASET ACTIVE ({source_label})</strong><br/>
+        Displaying genuine flight operations records from the United States Bureau of Transportation Statistics (BTS).
+    </div>
+    """, unsafe_allow_html=True)
+
+
+# -----------------------------------------------------------------------------
+# Executive KPI Ribbon & Metric Cards
+# -----------------------------------------------------------------------------
+kpis = calculate_overall_kpis(filtered_df)
+
+c1, c2, c3, c4, c5, c6 = st.columns(6)
+c1.metric(
+    "Total Flights",
+    f"{kpis['total_flights']:,}",
+    f"{kpis['completed_flights']:,} operated"
+)
+c2.metric(
+    "On-Time Arrival %",
+    f"{kpis['ontime_rate_pct']:.1f}%",
+    "FAA <= 15 min rule"
+)
+c3.metric(
+    "Avg Arrival Delay",
+    f"{kpis['avg_arrival_delay_min']:.1f} min",
+    f"Median: {kpis['median_arrival_delay_min']:.1f} min"
+)
+c4.metric(
+    "Avg Departure Delay",
+    f"{kpis['avg_departure_delay_min']:.1f} min"
+)
+c5.metric(
+    "Cancellation Rate",
+    f"{kpis['cancellation_rate_pct']:.1f}%",
+    f"{kpis['cancelled_flights']:,} cancelled"
+)
+c6.metric(
+    "Severe Delay Rate",
+    f"{kpis['severe_delay_rate_pct']:.1f}%",
+    "> 60 min delay"
+)
+
+with st.expander("ℹ️ KPI Methodology, Denominators & Missing Delay Treatment"):
+    st.markdown("""
+    <div class="kpi-formula-box">
+        <strong>Executive KPI Definitions & Rigorous Denominator Treatment:</strong><br/>
+        <ul>
+            <li><strong>Total Scheduled Flights:</strong> All unique flight records meeting filter criteria ($N$).</li>
+            <li><strong>Cancellation Rate (%):</strong> <code>(Cancelled Flights / Total Flights) * 100</code>.</li>
+            <li><strong>Cancelled Flight Delay Handling:</strong> Cancelled flights never operated. Their departure and arrival delays are strictly treated as <code>NaN</code> and <strong>never</strong> imputed as 0 minutes (which would improperly bias average delays downwards).</li>
+            <li><strong>Average Arrival / Departure Delays:</strong> Evaluated strictly over <em>completed flights with reported delay values</em>:
+                $$\\text{Avg Delay} = \\frac{\\sum \\text{Delay Minutes}}{\\text{Count of Completed Flights with Valid Delay Record}}$$</li>
+            <li><strong>FAA On-Time Arrival Standard (A14):</strong> Percentage of flights arriving within 15 minutes of scheduled gate arrival time. The denominator strictly represents completed flights with non-null arrival records.</li>
+            <li><strong>Missing Delay Treatment:</strong> Operated flights with unrecorded delays are tracked in the Data Quality tab and excluded from delay means rather than fabricated.</li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+# -----------------------------------------------------------------------------
+# Main Navigation Tabs
+# -----------------------------------------------------------------------------
+tab_overview, tab_delays, tab_airlines, tab_routes, tab_sql, tab_quality = st.tabs([
+    "📊 Executive Overview",
+    "⏱️ Delay & Bottlenecks",
+    "✈️ Airline Performance",
+    "🗺️ Route Operations",
+    "💻 SQL Analytics Studio",
+    "🔍 Data Quality & Schema"
+])
+
+
+# -----------------------------------------------------------------------------
+# TAB 1: Executive Overview
+# -----------------------------------------------------------------------------
+with tab_overview:
+    st.subheader("Monthly Trends & Operational Volume")
+    
+    monthly_df = calculate_temporal_trends(filtered_df)
+    
+    if not monthly_df.empty:
+        col_m1, col_m2 = st.columns(2)
+        with col_m1:
+            fig_vol = px.bar(
+                monthly_df,
+                x="month",
+                y="flight_volume",
+                text="flight_volume",
+                title="Monthly Scheduled Flight Volume",
+                labels={"month": "Month", "flight_volume": "Total Flights"},
+                color_discrete_sequence=["#0284C7"]
+            )
+            fig_vol.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
+            fig_vol.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=360)
+            st.plotly_chart(fig_vol, use_container_width=True)
+
+        with col_m2:
+            fig_trend = go.Figure()
+            fig_trend.add_trace(go.Scatter(
+                x=monthly_df["month"],
+                y=monthly_df["avg_arr_delay"],
+                mode="lines+markers",
+                name="Avg Arrival Delay (min)",
+                line=dict(color="#EF4444", width=2.5)
+            ))
+            fig_trend.add_trace(go.Scatter(
+                x=monthly_df["month"],
+                y=monthly_df["avg_dep_delay"],
+                mode="lines+markers",
+                name="Avg Departure Delay (min)",
+                line=dict(color="#F59E0B", width=2, dash="dash")
+            ))
+            fig_trend.update_layout(
+                title="Monthly Average Delays (Departure vs Arrival)",
+                xaxis_title="Month",
+                yaxis_title="Delay (minutes)",
+                margin=dict(t=40, b=20, l=20, r=20),
+                height=360,
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+            )
+            st.plotly_chart(fig_trend, use_container_width=True)
+
+    col_sub1, col_sub2 = st.columns(2)
+    with col_sub1:
+        st.subheader("Carrier Volume Share")
+        airline_counts = filtered_df["airline"].value_counts().reset_index()
+        airline_counts.columns = ["airline", "flights"]
+        fig_carrier_pie = px.pie(
+            airline_counts.head(8),
+            names="airline",
+            values="flights",
+            hole=0.45,
+            title="Flight Volume Distribution (Top Carriers)",
+            color_discrete_sequence=px.colors.qualitative.Prism
+        )
+        fig_carrier_pie.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=350)
+        st.plotly_chart(fig_carrier_pie, use_container_width=True)
+
+    with col_sub2:
+        st.subheader("Top Busiest Origin Airports")
+        top_origins = filtered_df["origin"].value_counts().head(10).reset_index()
+        top_origins.columns = ["origin", "departures"]
+        fig_origins = px.bar(
+            top_origins,
+            x="departures",
+            y="origin",
+            orientation="h",
+            title="Top 10 Origin Airports by Departure Count",
+            color="departures",
+            color_continuous_scale="Blues"
+        )
+        fig_origins.update_layout(
+            yaxis=dict(autorange="reversed"),
+            margin=dict(t=40, b=20, l=20, r=20),
+            height=350
+        )
+        st.plotly_chart(fig_origins, use_container_width=True)
+
+
+# -----------------------------------------------------------------------------
+# TAB 2: Delay & Bottleneck Analysis
+# -----------------------------------------------------------------------------
+with tab_delays:
+    st.subheader("Arrival Delay Distribution & Categorical Breakdown")
+    
+    col_d1, col_d2 = st.columns(2)
+    
+    operated_df = filtered_df[filtered_df["cancelled"] == 0].copy()
+    valid_delays = operated_df["arrival_delay_min"].dropna()
+    
+    with col_d1:
+        # Clipped delay histogram for visual clarity (excluding extreme >180m outliers in plot)
+        clipped_delays = valid_delays.clip(-30, 180)
+        fig_hist = px.histogram(
+            clipped_delays,
+            nbins=45,
+            title="Arrival Delay Distribution (Clipped -30m to +180m)",
+            labels={"value": "Arrival Delay (minutes)"},
+            color_discrete_sequence=["#3B82F6"]
+        )
+        fig_hist.add_vline(x=15, line_width=2, line_dash="dash", line_color="red", annotation_text="FAA 15m Threshold")
+        fig_hist.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=350, showlegend=False)
+        st.plotly_chart(fig_hist, use_container_width=True)
+
+    with col_d2:
+        cat_counts = filtered_df["delay_category"].value_counts().reset_index()
+        cat_counts.columns = ["Category", "Flights"]
+        fig_cats = px.pie(
+            cat_counts,
+            names="Category",
+            values="Flights",
+            title="Flight Delay Severity Breakdown",
+            hole=0.4,
+            color="Category",
+            color_discrete_map={
+                "Early / On-Schedule": "#10B981",
+                "Minor Delay (1-15m)": "#38BDF8",
+                "Moderate Delay (16-45m)": "#FBBF24",
+                "Significant Delay (46-90m)": "#F97316",
+                "Severe Delay (>90m)": "#EF4444",
+                "Cancelled": "#6B7280"
+            }
+        )
+        fig_cats.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=350)
+        st.plotly_chart(fig_cats, use_container_width=True)
+
+    st.markdown("---")
+    st.subheader("Airport Operational Bottlenecks")
+    
+    orig_bottlenecks, dest_bottlenecks = calculate_airport_bottlenecks(filtered_df, min_flights=15)
+    
+    col_b1, col_b2 = st.columns(2)
+    with col_b1:
+        if not orig_bottlenecks.empty:
+            fig_orig_bot = px.bar(
+                orig_bottlenecks.head(10),
+                x="origin",
+                y="avg_departure_delay_min",
+                text="avg_departure_delay_min",
+                title="Top 10 Origin Airports with Worst Average Departure Delays (min)",
+                labels={"avg_departure_delay_min": "Avg Departure Delay (min)", "origin": "Airport"},
+                color="avg_departure_delay_min",
+                color_continuous_scale="Reds"
+            )
+            fig_orig_bot.update_traces(texttemplate="%{text:.1f}m", textposition="outside")
+            fig_orig_bot.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=360)
+            st.plotly_chart(fig_orig_bot, use_container_width=True)
+        else:
+            st.info("Not enough flights to calculate origin airport bottlenecks.")
+
+    with col_b2:
+        if not dest_bottlenecks.empty:
+            fig_dest_bot = px.bar(
+                dest_bottlenecks.head(10),
+                x="destination",
+                y="avg_arrival_delay_min",
+                text="avg_arrival_delay_min",
+                title="Top 10 Destination Airports with Worst Average Arrival Delays (min)",
+                labels={"avg_arrival_delay_min": "Avg Arrival Delay (min)", "destination": "Airport"},
+                color="avg_arrival_delay_min",
+                color_continuous_scale="Oranges"
+            )
+            fig_dest_bot.update_traces(texttemplate="%{text:.1f}m", textposition="outside")
+            fig_dest_bot.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=360)
+            st.plotly_chart(fig_dest_bot, use_container_width=True)
+        else:
+            st.info("Not enough flights to calculate destination airport bottlenecks.")
+
+    st.markdown("---")
+    st.subheader("Diurnal Delay Curve: Delays Across Scheduled Departure Hours")
+    hourly_df = calculate_hourly_patterns(filtered_df)
+    if not hourly_df.empty:
+        fig_hourly = go.Figure()
+        fig_hourly.add_trace(go.Bar(
+            x=hourly_df["dep_hour"],
+            y=hourly_df["flights"],
+            name="Operated Flights",
+            opacity=0.35,
+            marker_color="#94A3B8",
+            yaxis="y2"
+        ))
+        fig_hourly.add_trace(go.Scatter(
+            x=hourly_df["dep_hour"],
+            y=hourly_df["avg_departure_delay_min"],
+            name="Avg Departure Delay (min)",
+            mode="lines+markers",
+            line=dict(color="#EF4444", width=3)
+        ))
+        fig_hourly.add_trace(go.Scatter(
+            x=hourly_df["dep_hour"],
+            y=hourly_df["avg_arrival_delay_min"],
+            name="Avg Arrival Delay (min)",
+            mode="lines+markers",
+            line=dict(color="#0284C7", width=2.5, dash="dash")
+        ))
+        fig_hourly.update_layout(
+            title="Flight Volume vs Average Delay by Departure Hour (Local Time)",
+            xaxis=dict(title="Scheduled Hour of Day (0 - 23)", dtick=1),
+            yaxis=dict(title="Average Delay (min)"),
+            yaxis2=dict(title="Flight Count", overlaying="y", side="right", showgrid=False),
+            height=380,
+            margin=dict(t=40, b=20, l=20, r=20),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+        )
+        st.plotly_chart(fig_hourly, use_container_width=True)
+
+
+# -----------------------------------------------------------------------------
+# TAB 3: Airline Performance
+# -----------------------------------------------------------------------------
+with tab_airlines:
+    st.subheader("Carrier Performance Benchmarking")
+    
+    airline_perf = calculate_airline_performance(filtered_df)
+    
+    if not airline_perf.empty:
+        # Leaderboard Table
+        st.dataframe(
+            airline_perf.rename(columns={
+                "airline": "Airline",
+                "total_flights": "Scheduled Flights",
+                "completed_flights": "Operated Flights",
+                "cancelled_flights": "Cancelled Flights",
+                "cancellation_rate_pct": "Cancellation Rate (%)",
+                "ontime_rate_pct": "On-Time Arrival Rate (%)",
+                "avg_departure_delay_min": "Avg Dep Delay (m)",
+                "avg_arrival_delay_min": "Avg Arr Delay (m)",
+                "severe_delay_rate_pct": "Severe Delay (>60m) Rate (%)"
+            }),
+            use_container_width=True
+        )
+
+        col_a1, col_a2 = st.columns(2)
+        with col_a1:
+            fig_ontime = px.bar(
+                airline_perf,
+                x="ontime_rate_pct",
+                y="airline",
+                orientation="h",
+                text="ontime_rate_pct",
+                title="On-Time Arrival Rate (%) by Airline",
+                color="ontime_rate_pct",
+                color_continuous_scale="Teal"
+            )
+            fig_ontime.add_vline(x=80.0, line_dash="dash", line_color="orange", annotation_text="80% Industry Benchmark")
+            fig_ontime.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+            fig_ontime.update_layout(yaxis=dict(autorange="reversed"), margin=dict(t=40, b=20, l=20, r=20), height=400)
+            st.plotly_chart(fig_ontime, use_container_width=True)
+
+        with col_a2:
+            fig_cancels = px.bar(
+                airline_perf.sort_values(by="cancellation_rate_pct", ascending=False),
+                x="cancellation_rate_pct",
+                y="airline",
+                orientation="h",
+                text="cancellation_rate_pct",
+                title="Cancellation Rate (%) by Airline",
+                color="cancellation_rate_pct",
+                color_continuous_scale="Reds"
+            )
+            fig_cancels.update_traces(texttemplate="%{text:.2f}%", textposition="outside")
+            fig_cancels.update_layout(yaxis=dict(autorange="reversed"), margin=dict(t=40, b=20, l=20, r=20), height=400)
+            st.plotly_chart(fig_cancels, use_container_width=True)
+
+    # Delay Attribution Analysis
+    st.markdown("---")
+    st.subheader("Root Cause Delay Attribution (US DOT Categories)")
+    st.caption("Decomposition of delay minutes across Carrier, Weather, National Air System (ATC), Security, and Late Aircraft.")
+    
+    attribution_df = calculate_delay_attribution(filtered_df)
+    if not attribution_df.empty:
+        col_att1, col_att2 = st.columns([1, 1.2])
+        with col_att1:
+            st.dataframe(attribution_df, use_container_width=True)
+        with col_att2:
+            fig_att = px.pie(
+                attribution_df,
+                names="Delay Cause",
+                values="Total Delay Minutes",
+                hole=0.45,
+                title="Share of Total Delay Minutes by Cause",
+                color_discrete_sequence=px.colors.qualitative.Pastel
+            )
+            fig_att.update_layout(margin=dict(t=40, b=20, l=20, r=20), height=320)
+            st.plotly_chart(fig_att, use_container_width=True)
+    else:
+        st.info("Delay cause decomposition columns not available in the current dataset slice.")
+
+
+# -----------------------------------------------------------------------------
+# TAB 4: Route Operations
+# -----------------------------------------------------------------------------
+with tab_routes:
+    st.subheader("Route-Level Operations (Origin -> Destination)")
+    
+    min_route_flights = st.slider("Minimum Flight Volume Threshold for Route Ranking:", min_value=5, max_value=100, value=15, step=5)
+    routes_df = calculate_route_performance(filtered_df, min_flights=min_route_flights)
+    
+    if not routes_df.empty:
+        col_r1, col_r2 = st.columns(2)
+        with col_r1:
+            st.markdown("##### 🔴 Top 10 Most Delayed Routes")
+            worst_routes = routes_df.sort_values(by="avg_arrival_delay_min", ascending=False).head(10)
+            st.dataframe(
+                worst_routes[["origin", "destination", "total_flights", "avg_arrival_delay_min", "ontime_rate_pct", "distance_miles"]].rename(columns={
+                    "origin": "Origin",
+                    "destination": "Dest",
+                    "total_flights": "Flights",
+                    "avg_arrival_delay_min": "Avg Arr Delay (m)",
+                    "ontime_rate_pct": "On-Time %",
+                    "distance_miles": "Distance (mi)"
+                }),
+                use_container_width=True
+            )
+
+        with col_r2:
+            st.markdown("##### 🟢 Top 10 Most Reliable Routes (Highest On-Time %)")
+            best_routes = routes_df.sort_values(by=["ontime_rate_pct", "total_flights"], ascending=[False, False]).head(10)
+            st.dataframe(
+                best_routes[["origin", "destination", "total_flights", "avg_arrival_delay_min", "ontime_rate_pct", "distance_miles"]].rename(columns={
+                    "origin": "Origin",
+                    "destination": "Dest",
+                    "total_flights": "Flights",
+                    "avg_arrival_delay_min": "Avg Arr Delay (m)",
+                    "ontime_rate_pct": "On-Time %",
+                    "distance_miles": "Distance (mi)"
+                }),
+                use_container_width=True
+            )
+
+        # Distance vs Delay Correlation Scatter
+        st.markdown("---")
+        st.subheader("Flight Distance vs Average Arrival Delay")
+        fig_dist = px.scatter(
+            routes_df,
+            x="distance_miles",
+            y="avg_arrival_delay_min",
+            size="total_flights",
+            hover_name="origin",
+            hover_data=["destination", "ontime_rate_pct"],
+            title="Route Distance (Miles) vs Average Arrival Delay (Minutes)",
+            labels={"distance_miles": "Great-Circle Distance (miles)", "avg_arrival_delay_min": "Avg Arrival Delay (min)"},
+            color="ontime_rate_pct",
+            color_continuous_scale="Viridis"
+        )
+        fig_dist.update_layout(height=400, margin=dict(t=40, b=20, l=20, r=20))
+        st.plotly_chart(fig_dist, use_container_width=True)
+    else:
+        st.info("No routes met the minimum flight threshold. Lower the threshold slider above.")
+
+
+# -----------------------------------------------------------------------------
+# TAB 5: SQL Analytics Studio
+# -----------------------------------------------------------------------------
+with tab_sql:
+    st.subheader("💻 Embedded SQLite Analytics Engine")
+    st.markdown("""
+    Execute high-performance analytical queries directly against an indexed, in-memory SQLite table `flights`.
+    Select from pre-configured operational business queries or compose your own custom SQL queries below.
+    """)
+
+    # Initialize / Refresh SQLite Connection
+    @st.cache_resource
+    def get_sqlite_connection(_data_hash_df: pd.DataFrame) -> sqlite3.Connection:
+        return init_sqlite_database(_data_hash_df)
+
+    # Use a lightweight sample if filtered_df is huge, or filtered_df directly
+    sql_df_slice = filtered_df.copy()
+    sqlite_con = get_sqlite_connection(sql_df_slice)
+
+    PRESET_QUERIES = {
+        "1. Executive Operational KPI Summary": (
+            "SELECT COUNT(*) AS total_flights,\n"
+            "       SUM(CASE WHEN cancelled = 0 THEN 1 ELSE 0 END) AS operated_flights,\n"
+            "       SUM(CASE WHEN cancelled = 1 THEN 1 ELSE 0 END) AS cancelled_flights,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN cancelled = 1 THEN 1 ELSE 0 END) / COUNT(*), 2) AS cancellation_rate_pct,\n"
+            "       ROUND(AVG(CASE WHEN cancelled = 0 THEN departure_delay_min END), 2) AS avg_dep_delay_min,\n"
+            "       ROUND(AVG(CASE WHEN cancelled = 0 THEN arrival_delay_min END), 2) AS avg_arr_delay_min,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN cancelled = 0 AND arrival_delay_min <= 15 THEN 1 ELSE 0 END) /\n"
+            "             NULLIF(SUM(CASE WHEN cancelled = 0 AND arrival_delay_min IS NOT NULL THEN 1 ELSE 0 END), 0), 2) AS ontime_arrival_rate_pct\n"
+            "FROM flights;"
+        ),
+        "2. Monthly Volume & Delay Trends": (
+            "SELECT strftime('%Y-%m', flight_date) AS flight_month,\n"
+            "       COUNT(*) AS total_flights,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN cancelled = 1 THEN 1 ELSE 0 END) / COUNT(*), 2) AS cancellation_rate_pct,\n"
+            "       ROUND(AVG(CASE WHEN cancelled = 0 THEN arrival_delay_min END), 2) AS avg_arr_delay_min,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN cancelled = 0 AND arrival_delay_min <= 15 THEN 1 ELSE 0 END) /\n"
+            "             NULLIF(SUM(CASE WHEN cancelled = 0 AND arrival_delay_min IS NOT NULL THEN 1 ELSE 0 END), 0), 2) AS ontime_pct\n"
+            "FROM flights\n"
+            "GROUP BY flight_month\n"
+            "ORDER BY flight_month ASC;"
+        ),
+        "3. Carrier On-Time Performance Ranking": (
+            "SELECT airline,\n"
+            "       COUNT(*) AS total_flights,\n"
+            "       ROUND(AVG(CASE WHEN cancelled = 0 THEN arrival_delay_min END), 2) AS avg_arrival_delay_min,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN cancelled = 0 AND arrival_delay_min <= 15 THEN 1 ELSE 0 END) /\n"
+            "             NULLIF(SUM(CASE WHEN cancelled = 0 AND arrival_delay_min IS NOT NULL THEN 1 ELSE 0 END), 0), 2) AS ontime_pct\n"
+            "FROM flights\n"
+            "GROUP BY airline\n"
+            "HAVING COUNT(*) >= 25\n"
+            "ORDER BY ontime_pct DESC;"
+        ),
+        "4. Carrier Cancellation Risk Ranking": (
+            "SELECT airline,\n"
+            "       COUNT(*) AS total_flights,\n"
+            "       SUM(CASE WHEN cancelled = 1 THEN 1 ELSE 0 END) AS cancelled_flights,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN cancelled = 1 THEN 1 ELSE 0 END) / COUNT(*), 2) AS cancellation_rate_pct\n"
+            "FROM flights\n"
+            "GROUP BY airline\n"
+            "HAVING COUNT(*) >= 25\n"
+            "ORDER BY cancellation_rate_pct DESC;"
+        ),
+        "5. Top 10 Origin Airport Bottlenecks": (
+            "SELECT origin,\n"
+            "       COUNT(*) AS departures,\n"
+            "       ROUND(AVG(departure_delay_min), 2) AS avg_dep_delay_min,\n"
+            "       ROUND(100.0 * SUM(CASE WHEN departure_delay_min > 15 THEN 1 ELSE 0 END) / COUNT(*), 2) AS delayed_dep_rate_pct\n"
+            "FROM flights\n"
+            "WHERE cancelled = 0\n"
+            "GROUP BY origin\n"
+            "HAVING COUNT(*) >= 20\n"
+            "ORDER BY avg_dep_delay_min DESC\n"
+            "LIMIT 10;"
+        ),
+        "6. Rolling 7-Day Moving Average (Window Function)": (
+            "WITH daily_counts AS (\n"
+            "    SELECT flight_date, COUNT(*) AS daily_flights,\n"
+            "           ROUND(AVG(CASE WHEN cancelled = 0 THEN arrival_delay_min END), 2) AS daily_delay\n"
+            "    FROM flights\n"
+            "    GROUP BY flight_date\n"
+            ")\n"
+            "SELECT flight_date, daily_flights,\n"
+            "       ROUND(AVG(daily_flights) OVER (ORDER BY flight_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW), 1) AS moving_avg_flights_7d,\n"
+            "       daily_delay,\n"
+            "       ROUND(AVG(daily_delay) OVER (ORDER BY flight_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW), 2) AS moving_avg_delay_7d\n"
+            "FROM daily_counts\n"
+            "ORDER BY flight_date ASC\n"
+            "LIMIT 30;"
+        )
+    }
+
+    selected_preset_name = st.selectbox(
+        "Choose a Pre-Configured Business Query:",
+        options=list(PRESET_QUERIES.keys())
+    )
+
+    preset_sql = PRESET_QUERIES[selected_preset_name]
+    sql_input = st.text_area("SQL Query Editor:", value=preset_sql, height=180)
+
+    col_btn, col_down = st.columns([1, 4])
+    execute_clicked = col_btn.button("▶️ Execute Query", type="primary")
+
+    if execute_clicked or sql_input:
+        res_df, err_msg, exec_ms = run_sql_query(sql_input, sqlite_con)
+        if err_msg:
+            st.error(f"SQL Syntax / Execution Error: {err_msg}")
+        elif res_df is not None:
+            st.success(f"Query returned {len(res_df):,} rows in {exec_ms:.2f} ms.")
+            st.dataframe(res_df, use_container_width=True)
+            
+            # Export query results button
+            csv_data = res_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "📥 Download Query Results (CSV)",
+                data=csv_data,
+                file_name="sql_query_result.csv",
+                mime="text/csv"
+            )
+
+
+# -----------------------------------------------------------------------------
+# TAB 6: Data Quality & Schema
+# -----------------------------------------------------------------------------
+with tab_quality:
+    st.subheader("Data Architecture, Schema & Quality Governance")
+    
+    quality_report = get_data_quality_report(filtered_df, data_audit)
+    
+    st.markdown("##### 🛡️ Data Quality Summary")
+    q_summary = quality_report["summary"]
+    
+    col_q1, col_q2, col_q3, col_q4 = st.columns(4)
+    col_q1.metric("Clean Records Active", f"{q_summary['Total Cleaned Records']:,}")
+    col_q2.metric("Duplicates Dropped", f"{q_summary['Duplicate Records Removed']:,}")
+    col_q3.metric("Core Completeness Score", f"{q_summary['Overall Core Completeness (%)']}%")
+    col_q4.metric("Synthetic Provenance Flag", "YES (DEMO)" if q_summary["Is Synthetic Demonstration Data"] else "NO (REAL)")
+
+    st.markdown("---")
+    st.subheader("Column Level Completeness Diagnostics")
+    st.dataframe(quality_report["column_diagnostics"], use_container_width=True)
+
+    st.markdown("---")
+    st.subheader("Formal Flight Data Schema Specification")
+    schema_df = pd.DataFrame(SCHEMA_DOCUMENTATION)
+    st.dataframe(
+        schema_df.rename(columns={
+            "column": "Column Name",
+            "data_type": "Data Type",
+            "required": "Required",
+            "description": "Description",
+            "validation_rule": "Validation Rule"
+        }),
+        use_container_width=True
+    )
+
+    st.markdown("---")
+    st.subheader("Raw Data Explorer (First 200 Filtered Rows)")
+    st.dataframe(filtered_df.head(200), use_container_width=True)
+
+    st.markdown("---")
+    st.subheader("Export Center")
+    col_exp1, col_exp2, col_exp3 = st.columns(3)
+    
+    with col_exp1:
+        st.download_button(
+            "📥 Download Filtered Data (CSV)",
+            data=filtered_df.to_csv(index=False).encode("utf-8"),
+            file_name="filtered_aviation_data.csv",
+            mime="text/csv"
+        )
+    with col_exp2:
+        st.download_button(
+            "📥 Download Cleaned Master Dataset (CSV)",
+            data=df_cleaned.head(50000).to_csv(index=False).encode("utf-8"),
+            file_name="master_cleaned_flights.csv",
+            mime="text/csv"
+        )
+    with col_exp3:
+        if st.button("💾 Persist SQLite Database to data/aviation.db"):
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            db_file_path = DATA_DIR / "aviation.db"
+            with sqlite3.connect(db_file_path) as disk_con:
+                filtered_df.to_sql("flights", disk_con, if_exists="replace", index=False)
+            st.success(f"Persisted {len(filtered_df):,} records to `{db_file_path}` table `flights`.")
