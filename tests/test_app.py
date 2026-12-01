@@ -1,14 +1,22 @@
 """
 tests/test_app.py
 =================
-Headless UI integration tests for the Streamlit dashboard using AppTest.
+Headless UI and ASGI entrypoint tests for the Streamlit dashboard.
 """
 
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
+APP_PATH = Path(__file__).resolve().parent.parent / "streamlit_app.py"
+
+
+def test_asgi_entrypoint_exports_app():
+    """Verify app.py exports a top-level ASGI `app` callable."""
+    import app as entrypoint
+
+    assert hasattr(entrypoint, "app")
+    assert callable(entrypoint.app)
 
 
 def test_app_initial_load():

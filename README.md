@@ -115,8 +115,15 @@ python generate_synthetic_data.py --records 50000 --cancellation-rate 0.03 --out
 
 #### Streamlit Community Cloud
 1. Connect the GitHub repository in [share.streamlit.io](https://share.streamlit.io/).
-2. Set **Main file path** to `app.py` (Python 3.12 recommended).
+2. Set **Main file path** to `streamlit_app.py` (or `app.py`, Python 3.12 recommended).
 3. `.streamlit/config.toml` and `requirements.txt` are pre-configured, and the app automatically uses synthetic demonstration data (`data/synthetic_flights.csv` or on-the-fly generation) when `archive/flights_sample_3m.csv` is absent.
+
+#### ASGI Server (Uvicorn)
+`app.py` exposes a top-level `st.App` ASGI instance (`app`):
+```bash
+uvicorn app:app --host 0.0.0.0 --port 8501
+```
+> **Note for serverless platforms (e.g., Vercel):** `app.py` exports `app = st.App(...)` for ASGI discovery, though full Streamlit deployments with `pandas`/`plotly`/`pyarrow` and persistent WebSockets are best hosted on Streamlit Community Cloud, Docker, Render, or Railway.
 
 #### Docker Container
 ```bash
