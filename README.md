@@ -1,10 +1,10 @@
 # ✈️ Aviation Operations Analytics Dashboard
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B.svg)](https://streamlit.io/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-1.57%2B-FF4B4B.svg)](https://streamlit.io/)
 [![Plotly](https://img.shields.io/badge/Plotly-5.18%2B-3F4F75.svg)](https://plotly.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-In--Memory%20%26%20File-003B57.svg)](https://sqlite.org/)
-[![Pytest](https://img.shields.io/badge/Pytest-26%20Passed-brightgreen.svg)](https://pytest.org/)
+[![Pytest](https://img.shields.io/badge/Pytest-29%20Passed-brightgreen.svg)](https://pytest.org/)
 
 An enterprise-grade, end-to-end flight operations analytics dashboard and business intelligence platform built to evaluate airline on-time performance, airport bottlenecks, route congestion, and delay root-cause attribution.
 
@@ -110,6 +110,20 @@ python -m pytest -v
 ```bash
 python generate_synthetic_data.py --records 50000 --cancellation-rate 0.03 --output data/synthetic_flights.csv
 ```
+
+### 5. Deployment
+
+#### Streamlit Community Cloud
+1. Connect the GitHub repository in [share.streamlit.io](https://share.streamlit.io/).
+2. Set **Main file path** to `app.py` (Python 3.12 recommended).
+3. `.streamlit/config.toml` and `requirements.txt` are pre-configured, and the app automatically uses synthetic demonstration data (`data/synthetic_flights.csv` or on-the-fly generation) when `archive/flights_sample_3m.csv` is absent.
+
+#### Docker Container
+```bash
+docker build -t aviation-analytics-dashboard .
+docker run -p 8501:8501 aviation-analytics-dashboard
+```
+The dashboard will be served at `http://localhost:8501` with a built-in `/_stcore/health` check.
 
 ---
 

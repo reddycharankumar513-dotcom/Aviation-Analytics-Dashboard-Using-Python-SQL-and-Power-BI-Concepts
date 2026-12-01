@@ -80,6 +80,11 @@ def test_calculate_airline_performance(cleaned_sample_df):
     assert delta_row["cancellation_rate_pct"] == 50.0
     assert delta_row["ontime_rate_pct"] == 100.0  # completed flight was on-time
 
+    # United had 2 operated flights: dep_delays=[5.0, -5.0] (avg 0.0), arr_delays=[-5.0, -10.0] (avg -7.5)
+    united_row = airline_df[airline_df["airline"] == "United Airlines"].iloc[0]
+    assert united_row["avg_departure_delay_min"] == 0.0
+    assert united_row["avg_arrival_delay_min"] == -7.5
+
 
 def test_calculate_route_performance(cleaned_sample_df):
     """Verify route aggregation and minimum flights threshold."""

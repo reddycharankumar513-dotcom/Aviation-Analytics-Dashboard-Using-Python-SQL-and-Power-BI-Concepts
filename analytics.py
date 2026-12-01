@@ -115,7 +115,7 @@ def calculate_airline_performance(df: pd.DataFrame) -> pd.DataFrame:
         arr_delays = operated["arrival_delay_min"].dropna()
         dep_delays = operated["departure_delay_min"].dropna()
 
-        avg_dep = arr_delays.mean() if len(dep_delays) > 0 else np.nan
+        avg_dep = dep_delays.mean() if len(dep_delays) > 0 else np.nan
         avg_arr = arr_delays.mean() if len(arr_delays) > 0 else np.nan
         ontime_rate = ((arr_delays <= 15.0).mean() * 100.0) if len(arr_delays) > 0 else np.nan
         severe_rate = ((arr_delays > 60.0).mean() * 100.0) if len(arr_delays) > 0 else np.nan
@@ -132,8 +132,7 @@ def calculate_airline_performance(df: pd.DataFrame) -> pd.DataFrame:
         })
 
     perf = df.groupby("airline", as_index=False).apply(agg_airline, include_groups=False)
-    perf.sort_values(by="ontime_rate_pct", ascending=False, inplace=True)
-    perf.reset_index(drop=True, inplace=True)
+    perf = perf.sort_values(by="ontime_rate_pct", ascending=False).reset_index(drop=True)
     return perf
 
 
@@ -172,9 +171,9 @@ def calculate_route_performance(df: pd.DataFrame, min_flights: int = 15) -> pd.D
     if routes.empty:
         return routes
 
-    routes = routes[routes["total_flights"] >= min_flights].copy()
-    routes.sort_values(by="total_flights", ascending=False, inplace=True)
-    routes.reset_index(drop=True, inplace=True)
+    routes = routes[routes["total_flights"] >= min_flights].sort_values(
+        by="total_flights", ascending=False
+    ).reset_index(drop=True)
     return routes
 
 
@@ -196,8 +195,7 @@ def calculate_airport_bottlenecks(df: pd.DataFrame, min_flights: int = 20) -> Tu
     orig_summary = orig_summary[orig_summary["total_departures"] >= min_flights].copy()
     orig_summary["avg_departure_delay_min"] = orig_summary["avg_departure_delay_min"].round(2)
     orig_summary["delayed_dep_pct"] = orig_summary["delayed_dep_pct"].round(2)
-    orig_summary.sort_values(by="avg_departure_delay_min", ascending=False, inplace=True)
-    orig_summary.reset_index(drop=True, inplace=True)
+    orig_summary = orig_summary.sort_values(by="avg_departure_delay_min", ascending=False).reset_index(drop=True)
 
     # Destination airport arrival bottlenecks
     dest_summary = df[df["cancelled"] == 0].groupby("destination", as_index=False).agg(
@@ -208,8 +206,7 @@ def calculate_airport_bottlenecks(df: pd.DataFrame, min_flights: int = 20) -> Tu
     dest_summary = dest_summary[dest_summary["total_arrivals"] >= min_flights].copy()
     dest_summary["avg_arrival_delay_min"] = dest_summary["avg_arrival_delay_min"].round(2)
     dest_summary["delayed_arr_pct"] = dest_summary["delayed_arr_pct"].round(2)
-    dest_summary.sort_values(by="avg_arrival_delay_min", ascending=False, inplace=True)
-    dest_summary.reset_index(drop=True, inplace=True)
+    dest_summary = dest_summary.sort_values(by="avg_arrival_delay_min", ascending=False).reset_index(drop=True)
 
     return orig_summary, dest_summary
 
@@ -234,8 +231,7 @@ def calculate_temporal_trends(df: pd.DataFrame) -> pd.DataFrame:
     monthly["avg_dep_delay"] = monthly["avg_dep_delay"].round(2)
     monthly["avg_arr_delay"] = monthly["avg_arr_delay"].round(2)
     monthly["ontime_rate_pct"] = monthly["ontime_rate_pct"].round(2)
-    monthly.sort_values(by="month", inplace=True)
-    monthly.reset_index(drop=True, inplace=True)
+    monthly = monthly.sort_values(by="month").reset_index(drop=True)
     return monthly
 
 
@@ -255,8 +251,7 @@ def calculate_hourly_patterns(df: pd.DataFrame) -> pd.DataFrame:
     hourly["avg_departure_delay_min"] = hourly["avg_departure_delay_min"].round(2)
     hourly["avg_arrival_delay_min"] = hourly["avg_arrival_delay_min"].round(2)
     hourly["delay_prob_pct"] = hourly["delay_prob_pct"].round(2)
-    hourly.sort_values(by="dep_hour", inplace=True)
-    hourly.reset_index(drop=True, inplace=True)
+    hourly = hourly.sort_values(by="dep_hour").reset_index(drop=True)
     return hourly
 
 
@@ -293,9 +288,9 @@ def calculate_delay_attribution(df: pd.DataFrame) -> pd.DataFrame:
             "Share (%)": round((mins / total_mins) * 100.0, 2)
         })
 
-    res = pd.DataFrame(data)
-    res.sort_values(by="Total Delay Minutes", ascending=False, inplace=True)
-    res.reset_index(drop=True, inplace=True)
+    res = pd.DataFrame(data).sort_values(
+        by="Total Delay Minutes", ascending=False
+    ).reset_index(drop=True)
     return res
 
 

@@ -1,0 +1,13 @@
+.git/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+*.db
+*.sqlite
+*.sqlite3
+.streamlit/secrets.toml
+archive/*.csv
+archive/flights_sample_3m.csv

@@ -237,8 +237,7 @@ def standardize_column_names(df: pd.DataFrame) -> pd.DataFrame:
         else:
             col_mapping[col] = norm_col
             
-    renamed_df.rename(columns=col_mapping, inplace=True)
-    return renamed_df
+    return renamed_df.rename(columns=col_mapping)
 
 
 def validate_schema(df: pd.DataFrame) -> Tuple[bool, List[str]]:
